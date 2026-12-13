@@ -120,8 +120,19 @@ selected_module:
 
 server:
   # Address returned to the device by the OTA endpoint.
-  # Must be reachable from the device; use a public domain + TLS for remote use.
-  websocket: ws://<SERVER_HOST_OR_IP>:8000/xiaozhi/v1/
+  # Behind a TLS reverse proxy, use the public wss:// URL.
+  websocket: wss://<DOMAIN>/xiaozhi/v1/
+  # Fixed HMAC secret. Without it the app generates a random UUID on every
+  # restart, invalidating all previously issued tokens.
+  auth_key: "<LONG_RANDOM_SECRET>"
+  auth:
+    enabled: true
+    # Token lifetime in seconds; default is 30 days.
+    expire_seconds: 2592000
+    # Device IDs listed here bypass token verification.
+    # Use the exact Device-Id value seen in the OTA request header.
+    allowed_devices:
+      - "<DEVICE_ID_FROM_OTA_HEADER>"
 
 ASR:
   AliyunBLStreamASR:
@@ -156,11 +167,83 @@ Notes:
 
 - The project default config already contains the provider definitions; the
   override only needs the values above.
-- If the device connects over the public internet, use `wss://` with a valid
-  TLS certificate and enable `server.auth` / device allow-listing. Do not expose
-  the server unauthenticated.
+- Generate `auth_key` with `openssl rand -hex 32` and keep it secret. Changing
+  it invalidates all issued tokens until the device fetches OTA again (reboot
+  the device).
+- `allowed_devices` is **not** an exclusive allowlist. Listed devices bypass
+  token verification; unlisted devices can still call the public OTA endpoint
+  and receive a token. For strict single-device access, add a network-level
+  allowlist or patch the OTA handler to reject unknown `Device-Id` values.
+- Built-in auth flow: OTA returns `websocket.token`; the firmware sends
+  `Authorization: Bearer <token>`, `Device-Id`, and `Client-Id`; the server
+  verifies the HMAC signature. The OTA endpoint itself is unauthenticated, so
+  anyone who can reach it can request a token with arbitrary IDs. Do not rely
+  on it as the only control on a public host.
 - Streaming ASR/TTS matters for perceived latency; non-streaming adds roughly
   one second or more.
+
+### 5.1 Public exposure and reverse proxy
+
+Do not publish ports 8000/8003 directly. Bind them to localhost and terminate
+TLS in front:
+
+- Docker ports: `127.0.0.1:8000:8000` and `127.0.0.1:8003:8003`.
+- Tencent Cloud security group: allow 443 from the internet, 80 only if needed
+  for ACME, and restrict 22 to your own IP.
+- Use a public CA certificate (for example Let's Encrypt). Self-signed
+  certificates may be rejected by the device.
+- Put Caddy or Nginx on the host. Caddy example (TLS and WebSocket upgrade are
+  automatic):
+
+```caddyfile
+xiaozhi.example.com {
+    handle /xiaozhi/ota/* {
+        reverse_proxy 127.0.0.1:8003
+    }
+    handle /xiaozhi/v1/* {
+        reverse_proxy 127.0.0.1:8000
+    }
+}
+```
+
+- Nginx equivalent: proxy `/xiaozhi/ota/` to `127.0.0.1:8003`; proxy
+  `/xiaozhi/v1/` to `127.0.0.1:8000` with `proxy_http_version 1.1`,
+  `Upgrade`/`Connection "upgrade"`, and a long `proxy_read_timeout`.
+- Rate-limit the OTA and WebSocket paths, and monitor authentication failures.
+  A Cloudflare Tunnel/WAF or a site-to-site VPN can hide the origin; if
+  Cloudflare bot protection is enabled, add a skip rule for `/xiaozhi/*` or it
+  may block the ESP32.
+- Set spend alerts/limits on Aliyun, Zhipu, and Tencent; rotate keys if leaked.
+- For strict single-device access, prefer an IP allowlist at the proxy/security
+  group (home egress IP) or patch `core/api/ota_handler.py` to reject
+  `Device-Id` values not in `allowed_devices`. `Device-Id` is a MAC address and
+  is not a secret, so the built-in whitelist alone is spoofable.
+
+### 5.2 Pointing the device at the server (no reflash)
+
+The server address and token are delivered by OTA; you do not flash them.
+
+1. Enter provisioning: power-cycle the board and press its config/BOOT key
+   during boot, or let the saved Wi-Fi connection fail. The screen shows an AP
+   named `Xiaozhi-XXXX`.
+2. Connect a phone/PC to that AP and open `http://192.168.4.1`.
+3. Open the "Advanced" tab first and set the OTA URL:
+   - Public: `https://<DOMAIN>/xiaozhi/ota/`
+   - LAN: `http://<SERVER_LAN_IP>:8003/xiaozhi/ota/`
+   Set it **before** saving Wi-Fi; after Wi-Fi is saved the AP/page exits.
+4. Select a 2.4 GHz Wi-Fi network, enter the password, and save. The device
+   reboots.
+5. The device POSTs to OTA with `Device-Id` (MAC) and `Client-Id`. The server
+   returns `websocket.url` and `websocket.token`, and the device connects to
+   `wss://<DOMAIN>/xiaozhi/v1/`.
+6. The token is stored in NVS (`websocket/token`). After changing `auth_key`,
+   reboot the device so it fetches a new token.
+7. `CONFIG_OTA_URL` is only a compile-time fallback; NVS `wifi/ota_url` takes
+   precedence. If the Advanced tab does not show the OTA field, the firmware
+   build did not enable it; rebuilding with `CONFIG_OTA_URL` is then required.
+   This repository has no firmware source.
+8. Do not put the WebSocket URL into the OTA field; OTA and WebSocket are
+   different endpoints.
 
 ## 6. Hand-off brief for the server-side agent
 
@@ -192,29 +275,47 @@ Steps:
    docs/self-hosting-xiaozhi-server.md (ASR AliyunBLStreamASR, LLM ChatGLMLLM,
    TTS EdgeTTS). Ask the user for the Aliyun Bailian and Zhipu API keys if they
    are not already provided. Never print or commit secrets.
-5. Set `server.websocket` to a device-reachable address. For a public cloud
-   host, prefer a domain with TLS (`wss://`). Do not use `localhost` or
-   `127.0.0.1`. Enable auth/allow-listing before exposing ports publicly.
+5. Security (required, see section 5.1):
+   - Set `server.websocket` to the public `wss://<DOMAIN>/xiaozhi/v1/`, not
+     `localhost` or `127.0.0.1`.
+   - Set `server.auth.enabled: true`, generate a fixed `server.auth_key` with
+     `openssl rand -hex 32`, and add the device's exact `Device-Id` to
+     `server.auth.allowed_devices` if the user provides it.
+   - Bind Docker ports to localhost only (`127.0.0.1:8000:8000`,
+     `127.0.0.1:8003:8003`). Do not publish 8000/8003.
+   - Install Caddy or Nginx, terminate TLS with a public CA certificate, and
+     proxy `/xiaozhi/ota/` to 8003 and `/xiaozhi/v1/` to 8000.
+   - In the Tencent Cloud security group, allow only 443 (and 80 for ACME);
+     restrict 22 to the user's IP.
+   - If the user wants strict single-device access, ask them to choose an IP
+     allowlist or a small patch to reject unknown `Device-Id` values at OTA.
+     The built-in whitelist alone is spoofable and the OTA endpoint issues
+     tokens to any caller.
 6. Start with `docker compose up -d` and verify logs show the OTA and WebSocket
    addresses. Confirm the container is not swapping:
    `docker stats --no-stream`, `free -h`.
-7. Report back: deployed version, OTA URL, WebSocket URL, container status,
-   resident memory, and any errors. Do not change the device's OTA URL; that is
-   a separate device-side step.
+7. Verify from outside: `curl -sS -X POST https://<DOMAIN>/xiaozhi/ota/` with
+   `Device-Id` and `Client-Id` headers returns a `websocket` object; an
+   unauthenticated WebSocket connection without a token must be rejected.
+8. Report back: deployed version, public OTA URL, public WebSocket URL, auth
+   status, container status, resident memory, and any errors. Do not change the
+   device's OTA URL; that is a separate device-side step.
 
 Constraints:
 - No local ASR model on this host.
 - No full-module install on 2C4G.
+- Never expose 8000/8003 directly; only the TLS reverse proxy on 443.
+- Never leave `server.auth.enabled` false on a public host.
 - Do not commit secrets, generated files, or vendor keys.
 - Leave unrelated services and files untouched.
 ```
 
 ## 7. Device-side step (separate)
 
-After the server is healthy, point the board at it:
+See section 5.2 for the full provisioning flow. In short: enter provisioning
+mode, set the OTA URL under "Advanced" before saving Wi-Fi, then let OTA deliver
+the WebSocket URL and token.
 
-- Enter provisioning mode and set the OTA URL under the "Advanced" tab, or
-  rebuild firmware with `CONFIG_OTA_URL`.
 - The current device already uses a non-official OTA host, so its OTA URL has
   been changed before; changing it again should be possible.
 - This repository has no firmware source, so device-side changes are out of
@@ -229,7 +330,17 @@ Official project and docs:
 - https://github.com/xinnan-tech/xiaozhi-esp32-server/blob/main/docs/Deployment_all.md
 - https://github.com/xinnan-tech/xiaozhi-esp32-server/blob/main/docs/FAQ.md
 - https://github.com/xinnan-tech/xiaozhi-esp32-server/blob/main/main/xiaozhi-server/config.yaml
+- Auth implementation:
+  https://github.com/xinnan-tech/xiaozhi-esp32-server/blob/main/main/xiaozhi-server/core/auth.py
+  and `core/api/ota_handler.py`, `core/websocket_server.py`
 - Local ASR per-connection memory fix: PR #3577, merged 2026-12-03
+
+Firmware provisioning and protocol:
+
+- https://xiaozhi.dev/docs/usage/activation/
+- https://xiaozhi.dev/docs/usage/network-setup/
+- https://github.com/78/xiaozhi-esp32/blob/v2.4.2/main/protocols/websocket_protocol.cc
+- https://github.com/78/xiaozhi-esp32/blob/v2.4.2/main/ota.cc
 
 Provider pricing / free quotas:
 
