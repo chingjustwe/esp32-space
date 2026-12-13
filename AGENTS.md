@@ -2,7 +2,7 @@
 
 ## What this repo is
 
-A hardware working directory for a Waveshare ESP32-S3 Touch AMOLED 2.16 board. There is no application source, build system, tests, lint, or CI — do not invent build/test commands. `README.md` is the canonical record of verified device state; read it first and update it when you learn new facts.
+A hardware working directory for a Waveshare ESP32-S3 Touch AMOLED 2.16 board. There is no application source, build system, tests, lint, or CI — do not invent build/test commands. `README.md` is the canonical record of verified device state; read it first and update it when you learn new facts. Self-hosting research and a hand-off brief for a 2C4G server live in `docs/self-hosting-xiaozhi-server.md`.
 
 ## Device session facts
 
