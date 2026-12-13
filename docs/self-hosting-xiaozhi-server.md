@@ -71,7 +71,9 @@ a local rebuild. Check with `uname -m`.
 
 ### LLM
 
-- Zhipu `glm-4-flash` is free but still requires an API key (`ChatGLMLLM`).
+- Zhipu `glm-4.7-flash` is free (200K context, 128K output) and supports
+  function calling; the older `GLM-4-Flash-250414` is also listed as free
+  (128K context). Both require an API key (`ChatGLMLLM`).
 - Alibaba `qwen-flash` (`AliLLM`) is paid but cheap.
 
 ## 4. Recommended selection for a 2C4G, single-device setup
@@ -82,7 +84,7 @@ a local rebuild. Check with `uname -m`.
 | --- | --- | --- |
 | VAD | `SileroVAD` | Local, small |
 | ASR | `AliyunBLStreamASR` (`paraformer-realtime-v2`) | 10 h/month recurring free; streaming |
-| LLM | `ChatGLMLLM` (`glm-4-flash`) | Free, supports function calling |
+| LLM | `ChatGLMLLM` (`glm-4.7-flash`) | Free, supports function calling |
 | TTS | `EdgeTTS` | Free, no key |
 | Intent | `function_call` | Needed for volume/brightness/MCP-style tools |
 | Memory | `nomem` | Lowest overhead |
@@ -133,7 +135,7 @@ ASR:
 LLM:
   ChatGLMLLM:
     type: openai
-    model_name: glm-4-flash
+    model_name: glm-4.7-flash
     url: https://open.bigmodel.cn/api/paas/v4/
     api_key: "<ZHIPU_API_KEY>"
 
@@ -241,6 +243,10 @@ Provider pricing / free quotas:
   https://help.aliyun.com/zh/model-studio/model-pricing
 - Alibaba Bailian free-quota rules:
   https://help.aliyun.com/zh/model-studio/new-free-quota
+- Zhipu BigModel API pricing (free models listed):
+  https://docs.bigmodel.cn/cn/guide/start/pricing
+- Zhipu model overview:
+  https://docs.bigmodel.cn/cn/guide/start/model-overview
 - iFlytek online TTS free trial (500 calls/day):
   https://www.xfyun.cn/doc/tts/online_tts/tts_description.html
 - Self-hosting overview: https://xiaozhi.dev/docs/usage/self-hosted-server
